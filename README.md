@@ -120,8 +120,10 @@ The compose vector index is intentionally in memory to keep this take-home imple
 - Add conversation threads, pagination, user-controlled conversation deletion, and a retention policy. The current implementation stores one capped history of 100 messages per account.
 - Add a CSRF token strategy before deploying the cookie-authenticated API across unrelated site origins. Keep HTTPS and `SameSite` cookie settings aligned with the deployment topology.
 - Tune retrieval with an evaluation set, reranking, hybrid keyword search, and passage-level citation checks. The score cutoff is a helpful guardrail, not a calibrated confidence probability.
+- CPU-only `faster-whisper` can take a few seconds to transcribe locally, especially on first load; pre-warming the model or using GPU/hosted STT could reduce that latency.
 - Productionize deployment with secret management, dependency lockfiles, image scanning, non-root service users, resource limits, and a private network between Express and FastAPI.
 
 ## 5. AI tools used
 
-AI assistance was used to scaffold and review the service boundaries, API and data models, RAG flow, UI states, and setup documentation. The architecture and implementation decisions are recorded here so they can be independently inspected. Gemini is an application runtime dependency used only for document-grounded answer generation; it is not required for embeddings or speech transcription.
+- **GitHub Copilot:** Scaffolded boilerplate, helped debug the Windows/Next.js standalone setup, hardened SSE error handling, and added the Gemini 503 retry/fallback.
+- **Gemini:** Helped with architecture planning, edge-case review, and README/walkthrough structure. It also powers runtime answer generation, using `gemini-4-hydrogen` with `gemini-3.5-flash-lite` as the fallback.
