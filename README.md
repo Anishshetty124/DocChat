@@ -13,7 +13,7 @@ DocChat lets you upload private Markdown and plain-text files, ask questions gro
 - A working internet connection the first time the embedding model is downloaded
 - FFmpeg for local `faster-whisper` audio decoding
 
-The sentence-transformers model (`all-MiniLM-L6-v2`) downloads from Hugging Face when the AI service starts. Gemini uses `gemini-4-hydrogen` by default; `GEMINI_MODEL` is loaded from `ai-service/.env` and passed to the Google Gen AI SDK. Google currently lists Hydrogen as a stable model with free-tier input/output; `gemini-2.5-flash` is deprecated and automatically routes to `gemini-3.5-flash-lite`. `faster-whisper` downloads the configured Whisper model the first time someone records a voice question. `WHISPER_MODEL=tiny` is a quick local default; set it to `base` for better transcription quality at the cost of more memory and startup/download time.
+The sentence-transformers model (`all-MiniLM-L6-v2`) downloads from Hugging Face when the AI service starts. Gemini uses `gemini-4-hydrogen` by default; `GEMINI_MODEL` is loaded from `ai-service/.env` and passed to the Google Gen AI SDK. A temporary 503 is retried once, then retrieval falls back to `GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`). Google currently lists Hydrogen as a stable model with free-tier input/output; `gemini-2.5-flash` is deprecated and automatically routes to `gemini-3.5-flash-lite`. `faster-whisper` downloads the configured Whisper model the first time someone records a voice question. `WHISPER_MODEL=tiny` is a quick local default; set it to `base` for better transcription quality at the cost of more memory and startup/download time.
 
 ### Run the services separately
 

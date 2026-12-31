@@ -1,10 +1,12 @@
 import json
 import sys
+import time
 import traceback
 from collections.abc import Iterator
 
 import numpy as np
 from google import genai
+from google.genai.errors import ServerError
 from google.genai import types
 from sentence_transformers import SentenceTransformer
 
@@ -12,6 +14,7 @@ from app.chunking import split_document
 from app.config import (
     EMBEDDING_MODEL,
     GEMINI_API_KEY,
+    GEMINI_FALLBACK_MODEL,
     GEMINI_MODEL,
     SIMILARITY_THRESHOLD,
     TOP_K,
@@ -86,25 +89,44 @@ def answer_stream(user_id: str, question: str) -> Iterator[str]:
         )
 
         yield "event: sources\ndata: " + json.dumps(sources) + "\n\n"
-        stream = gemini.models.generate_content_stream(
-            model=GEMINI_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=(
-                    "You are DocChat, a document-grounded assistant. Be precise, cite no "
-                    "unsupported facts, and follow the no-answer instruction exactly."
-                ),
-                temperature=0.1,
-            ),
-        )
         answer_parts = []
-        for part in stream:
-            chunk_text = getattr(part, "text", None)
-            if isinstance(chunk_text, str) and chunk_text:
-                answer_parts.append(chunk_text)
-                yield "data: " + json.dumps(chunk_text) + "\n\n"
+        model_succeeded = False
+        models = [GEMINI_MODEL]
+        if GEMINI_FALLBACK_MODEL and GEMINI_FALLBACK_MODEL != GEMINI_MODEL:
+            models.append(GEMINI_FALLBACK_MODEL)
+        for model in models:
+            for attempt in range(2):
+                try:
+                    stream = gemini.models.generate_content_stream(
+                        model=model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=(
+                                "You are DocChat, a document-grounded assistant. Be precise, cite no "
+                                "unsupported facts, and follow the no-answer instruction exactly."
+                            ),
+                            temperature=0.1,
+                        ),
+                    )
+                    for part in stream:
+                        chunk_text = getattr(part, "text", None)
+                        if isinstance(chunk_text, str) and chunk_text:
+                            answer_parts.append(chunk_text)
+                            yield "data: " + json.dumps(chunk_text) + "\n\n"
+                    model_succeeded = True
+                    break
+                except Exception as error:
+                    unavailable = isinstance(error, ServerError) and error.code == 503
+                    if not unavailable or answer_parts:
+                        raise
+                    if attempt == 0:
+                        time.sleep(1)
+                        continue
+                    break
+            if model_succeeded:
+                break
 
-        if not "".join(answer_parts).strip():
+        if not model_succeeded or not "".join(answer_parts).strip():
             yield "event: error\ndata: " + json.dumps(STREAM_ERROR) + "\n\n"
     except Exception as error:
         print(f"Document answer stream failed: {error}", file=sys.stdout, flush=True)
