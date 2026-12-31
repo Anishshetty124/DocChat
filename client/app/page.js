@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api";
-const NO_ANSWER = "I couldn't find the answer to that in your uploaded documents.";
+const STREAM_ERROR = "Sorry, I couldn't generate a response. Please try again.";
 
 async function api(path, options = {}) {
   const response = await fetch(`${API_URL}${path}`, {
@@ -183,13 +183,22 @@ export default function Home() {
       }
       pending += decoder.decode();
       if (pending.trim()) handleEvent(pending);
+      if (!content.trim()) {
+        setError(STREAM_ERROR);
+        setMessages((current) => current.map((message) => message.id === assistantId
+          ? { ...message, content: STREAM_ERROR, pending: false }
+          : message));
+        return;
+      }
       setMessages((current) => current.map((message) => message.id === assistantId
         ? { ...message, pending: false }
         : message));
     } catch (sendError) {
-      setMessages((current) => current.filter((message) => message.id !== assistantId));
+      setMessages((current) => current.map((message) => message.id === assistantId
+        ? { ...message, content: STREAM_ERROR, pending: false }
+        : message));
       setQuestion(trimmed);
-      setError(sendError.message);
+      setError(sendError.message || STREAM_ERROR);
     } finally {
       setSending(false);
     }
@@ -333,7 +342,7 @@ export default function Home() {
               ) : messages.map((message) => (
                 <article className={`message ${message.role}`} key={message.id}>
                   <div className="message-label">{message.role === "user" ? "You" : "DocChat"}</div>
-                  <div className="message-bubble">{message.content || (message.pending ? "Searching your documents…" : NO_ANSWER)}</div>
+                  <div className="message-bubble">{message.content || (message.pending ? "Thinking…" : STREAM_ERROR)}</div>
                   <SourceCards sources={message.sources} />
                 </article>
               ))}
@@ -359,7 +368,7 @@ export default function Home() {
                   }}
                   disabled={!documents.length || sending || recording || transcribing}
                 />
-                <button className="send-button" type="submit" aria-label="Send question" disabled={!question.trim() || !documents.length || sending || recording || transcribing}>
+                <button className="send-button" type="submit" aria-label="Send question" disabled={sending}>
                   {transcribing ? <span className="recording">…</span> : <Send size={17} />}
                 </button>
               </form>

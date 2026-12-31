@@ -6,7 +6,17 @@ import { Conversation } from "../models/Conversation.js";
 import { askStream } from "../services/aiClient.js";
 
 export const chatRouter = Router();
+const STREAM_ERROR = "Sorry, I couldn't generate a response. Please try again.";
+const STREAM_INTERRUPTED = "The connection to the AI service was interrupted. Please try again.";
 chatRouter.use(requireAuth);
+
+function isSocketDisconnect(error) {
+  for (let current = error; current; current = current.cause) {
+    if (current.code === "UND_ERR_SOCKET" || current.name === "SocketError") return true;
+    if (current.name === "TypeError" && current.message?.includes("terminated")) return true;
+  }
+  return false;
+}
 
 chatRouter.get("/", async (request, response, next) => {
   try {
@@ -45,6 +55,12 @@ chatRouter.post("/ask", async (request, response, next) => {
   let pending = "";
   let answer = "";
   let sources = [];
+  let streamError = "";
+  let doneReceived = false;
+  const cancelUpstream = () => {
+    if (!response.writableEnded) reader.cancel().catch(() => {});
+  };
+  response.on("close", cancelUpstream);
 
   function collectEvent(eventText) {
     const eventType = eventText.match(/^event:\s*(.+)$/m)?.[1]?.trim();
@@ -53,6 +69,8 @@ chatRouter.post("/ask", async (request, response, next) => {
     try {
       const value = JSON.parse(data);
       if (eventType === "sources" && Array.isArray(value)) sources = value;
+      else if (eventType === "error") streamError = typeof value === "string" ? value : STREAM_ERROR;
+      else if (eventType === "done") doneReceived = true;
       else if (typeof value === "string") answer += value;
     } catch (error) {
       console.error("Could not parse AI stream event:", error);
@@ -72,29 +90,45 @@ chatRouter.post("/ask", async (request, response, next) => {
     }
     pending += decoder.decode();
     if (pending.trim()) collectEvent(pending);
-
-    await Conversation.findOneAndUpdate(
-      { userId: request.userId },
-      {
-        $push: {
-          messages: {
-            $each: [
-              { role: "user", content: parsed.data.question },
-              { role: "assistant", content: answer, sources },
-            ],
-            $slice: -100,
-          },
-        },
-      },
-      { upsert: true, setDefaultsOnInsert: true },
-    );
   } catch (error) {
     console.error("Answer stream failed:", error);
-    if (!response.destroyed) {
-      response.write(`event: error\ndata: ${JSON.stringify("Answer stream interrupted. Please try again.")}\n\n`);
-    }
+    streamError = isSocketDisconnect(error) ? STREAM_INTERRUPTED : STREAM_ERROR;
+    if (!response.destroyed) response.write(`event: error\ndata: ${JSON.stringify(streamError)}\n\n`);
   } finally {
-    await reader.cancel().catch(() => {});
-    if (!response.destroyed) response.end();
+    response.off("close", cancelUpstream);
+    if (!answer.trim()) {
+      answer = streamError || STREAM_ERROR;
+      if (!streamError && !response.destroyed) {
+        response.write(`event: error\ndata: ${JSON.stringify(answer)}\n\n`);
+      }
+    } else if (streamError) {
+      answer = streamError;
+    }
+
+    try {
+      await Conversation.findOneAndUpdate(
+        { userId: request.userId },
+        {
+          $push: {
+            messages: {
+              $each: [
+                { role: "user", content: parsed.data.question },
+                { role: "assistant", content: answer, sources },
+              ],
+              $slice: -100,
+            },
+          },
+        },
+        { upsert: true, setDefaultsOnInsert: true },
+      );
+    } catch (error) {
+      console.error("Could not save chat messages:", error);
+      if (!response.destroyed) response.write(`event: error\ndata: ${JSON.stringify(STREAM_ERROR)}\n\n`);
+    }
+
+    if (!response.destroyed) {
+      if (!doneReceived) response.write("event: done\ndata: {}\n\n");
+      response.end();
+    }
   }
 });

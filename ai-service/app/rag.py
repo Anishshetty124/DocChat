@@ -1,4 +1,6 @@
 import json
+import sys
+import traceback
 from collections.abc import Iterator
 
 import numpy as np
@@ -17,6 +19,7 @@ from app.config import (
 from app.vector_store import NumpyVectorStore, Passage
 
 NO_ANSWER = "I couldn't find the answer to that in your uploaded documents."
+STREAM_ERROR = "Sorry, I couldn't generate a response. Please try again."
 vector_store = NumpyVectorStore()
 embedding_model = SentenceTransformer(EMBEDDING_MODEL)
 gemini = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
@@ -54,44 +57,57 @@ def find_passages(user_id: str, question: str):
 
 
 def answer_stream(user_id: str, question: str) -> Iterator[str]:
-    matches = find_passages(user_id, question)
-    if not matches:
-        yield "data: " + json.dumps(NO_ANSWER) + "\n\n"
-        return
-    if gemini is None:
-        raise RuntimeError("GEMINI_API_KEY is required to answer questions.")
+    try:
+        matches = find_passages(user_id, question)
+        if not matches:
+            yield "data: " + json.dumps(NO_ANSWER) + "\n\n"
+            yield "event: done\ndata: {}\n\n"
+            return
+        if gemini is None:
+            raise RuntimeError("GEMINI_API_KEY is required to answer questions.")
 
-    sources = [
-        {
-            "documentId": passage.document_id,
-            "documentName": passage.document_name,
-            "passage": passage.text,
-            "score": round(score, 4),
-        }
-        for passage, score in matches
-    ]
-    context = "\n\n".join(
-        f"[Source {index + 1}: {item['documentName']}]\n{item['passage']}"
-        for index, item in enumerate(sources)
-    )
-    prompt = (
-        "Answer using only the provided document passages. Do not use outside knowledge. "
-        f"If the passages do not contain the answer, respond exactly: {NO_ANSWER}\n\n"
-        f"Passages:\n{context}\n\nQuestion: {question}"
-    )
+        sources = [
+            {
+                "documentId": passage.document_id,
+                "documentName": passage.document_name,
+                "passage": passage.text,
+                "score": round(score, 4),
+            }
+            for passage, score in matches
+        ]
+        context = "\n\n".join(
+            f"[Source {index + 1}: {item['documentName']}]\n{item['passage']}"
+            for index, item in enumerate(sources)
+        )
+        prompt = (
+            "Answer using only the provided document passages. Do not use outside knowledge. "
+            f"If the passages do not contain the answer, respond exactly: {NO_ANSWER}\n\n"
+            f"Passages:\n{context}\n\nQuestion: {question}"
+        )
 
-    yield "event: sources\ndata: " + json.dumps(sources) + "\n\n"
-    stream = gemini.models.generate_content_stream(
-        model=GEMINI_MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=(
-                "You are DocChat, a document-grounded assistant. Be precise, cite no "
-                "unsupported facts, and follow the no-answer instruction exactly."
+        yield "event: sources\ndata: " + json.dumps(sources) + "\n\n"
+        stream = gemini.models.generate_content_stream(
+            model=GEMINI_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=(
+                    "You are DocChat, a document-grounded assistant. Be precise, cite no "
+                    "unsupported facts, and follow the no-answer instruction exactly."
+                ),
+                temperature=0.1,
             ),
-            temperature=0.1,
-        ),
-    )
-    for part in stream:
-        if part.text:
-            yield "data: " + json.dumps(part.text) + "\n\n"
+        )
+        answer_parts = []
+        for part in stream:
+            chunk_text = getattr(part, "text", None)
+            if isinstance(chunk_text, str) and chunk_text:
+                answer_parts.append(chunk_text)
+                yield "data: " + json.dumps(chunk_text) + "\n\n"
+
+        if not "".join(answer_parts).strip():
+            yield "event: error\ndata: " + json.dumps(STREAM_ERROR) + "\n\n"
+    except Exception as error:
+        print(f"Document answer stream failed: {error}", file=sys.stdout, flush=True)
+        traceback.print_exc(file=sys.stdout)
+        yield "event: error\ndata: " + json.dumps(STREAM_ERROR) + "\n\n"
+    yield "event: done\ndata: {}\n\n"

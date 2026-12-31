@@ -64,7 +64,11 @@ def ask(request: AskRequest):
     return StreamingResponse(
         answer_stream(request.user_id, request.question),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
