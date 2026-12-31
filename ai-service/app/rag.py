@@ -50,18 +50,34 @@ def delete_document(user_id: str, document_id: str):
     vector_store.delete_document(user_id, document_id)
 
 
-def find_passages(user_id: str, question: str):
+def is_summary_query(question: str) -> bool:
+    normalized = " ".join(question.casefold().split())
+    broad_phrases = (
+        "what is this",
+        "what the text file is about",
+        "summarize",
+        "summary",
+        "overview",
+    )
+    return any(phrase in normalized for phrase in broad_phrases)
+
+
+def find_passages(user_id: str, question: str, include_below_threshold: bool = False):
     results = vector_store.search(user_id, embed([question])[0], TOP_K)
     return [
         (passage, score)
         for passage, score in results
-        if score >= SIMILARITY_THRESHOLD
+        if include_below_threshold or score >= SIMILARITY_THRESHOLD
     ]
 
 
 def answer_stream(user_id: str, question: str) -> Iterator[str]:
     try:
-        matches = find_passages(user_id, question)
+        matches = find_passages(
+            user_id,
+            question,
+            include_below_threshold=is_summary_query(question),
+        )
         if not matches:
             yield "data: " + json.dumps(NO_ANSWER) + "\n\n"
             yield "event: done\ndata: {}\n\n"
