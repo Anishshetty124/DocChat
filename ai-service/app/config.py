@@ -18,7 +18,7 @@ EMBEDDING_MODEL = os.getenv(
 )
 CHUNK_SIZE = read_int("CHUNK_SIZE", 900)
 CHUNK_OVERLAP = read_int("CHUNK_OVERLAP", 150)
-SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.35"))
+SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.28"))
 TOP_K = read_int("TOP_K", 5)
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "tiny")
 

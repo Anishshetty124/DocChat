@@ -27,10 +27,13 @@ function formatBytes(bytes) {
 
 function SourceCards({ sources }) {
   if (!sources?.length) return null;
+  const uniqueSources = [...new Map(
+    sources.map((source) => [source.documentId || source.documentName, source]),
+  ).values()];
   return (
     <div className="source-list">
-      {sources.map((source, index) => (
-        <details className="source-card" key={`${source.documentId}-${index}`}>
+      {uniqueSources.map((source) => (
+        <details className="source-card" key={source.documentId || source.documentName}>
           <summary><FileText size={15} />{source.documentName}</summary>
           <p className="source-passage">{source.passage}</p>
         </details>
@@ -57,6 +60,8 @@ export default function Home() {
   const recordingStream = useRef(null);
   const timer = useRef(null);
   const chunks = useRef([]);
+  const activeStream = useRef(null);
+  const voiceRequestVersion = useRef(0);
 
   const loadWorkspace = useCallback(async () => {
     try {
@@ -86,10 +91,28 @@ export default function Home() {
   useEffect(() => { loadWorkspace(); }, [loadWorkspace]);
   useEffect(() => { messagesEnd.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
   useEffect(() => () => {
+    activeStream.current?.abort();
+    voiceRequestVersion.current += 1;
     clearInterval(timer.current);
     recorder.current?.state === "recording" && recorder.current.stop();
     recordingStream.current?.getTracks().forEach((track) => track.stop());
   }, []);
+
+  function clearChat() {
+    activeStream.current?.abort();
+    activeStream.current = null;
+    voiceRequestVersion.current += 1;
+    clearInterval(timer.current);
+    recorder.current?.state === "recording" && recorder.current.stop();
+    recordingStream.current?.getTracks().forEach((track) => track.stop());
+    setMessages([]);
+    setError("");
+    setQuestion("");
+    setSending(false);
+    setRecording(false);
+    setRecordingSeconds(0);
+    setTranscribing(false);
+  }
 
   async function uploadDocument(file) {
     if (!file) return;
@@ -143,6 +166,8 @@ export default function Home() {
     setMessages((current) => [...current, userMessage, {
       id: assistantId, role: "assistant", content: "", sources: [], pending: true,
     }]);
+    const controller = new AbortController();
+    activeStream.current = controller;
 
     try {
       const response = await fetch(`${API_URL}/chat/ask`, {
@@ -150,6 +175,7 @@ export default function Home() {
         credentials: "include",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ question: trimmed }),
+        signal: controller.signal,
       });
       if (!response.ok || !response.body) {
         const result = await response.json().catch(() => ({}));
@@ -162,6 +188,7 @@ export default function Home() {
       let sources = [];
       let content = "";
       function handleEvent(raw) {
+        if (activeStream.current !== controller) return;
         const eventType = raw.match(/^event:\s*(.+)$/m)?.[1]?.trim();
         const data = raw.match(/^data:\s*(.+)$/m)?.[1];
         if (!data) return;
@@ -175,6 +202,7 @@ export default function Home() {
       }
       while (true) {
         const { value, done } = await reader.read();
+        if (activeStream.current !== controller) return;
         if (done) break;
         pending += decoder.decode(value, { stream: true });
         const events = pending.split("\n\n");
@@ -194,17 +222,22 @@ export default function Home() {
         ? { ...message, pending: false }
         : message));
     } catch (sendError) {
+      if (controller.signal.aborted || activeStream.current !== controller) return;
       setMessages((current) => current.map((message) => message.id === assistantId
         ? { ...message, content: STREAM_ERROR, pending: false }
         : message));
       setQuestion(trimmed);
       setError(sendError.message || STREAM_ERROR);
     } finally {
-      setSending(false);
+      if (activeStream.current === controller) {
+        activeStream.current = null;
+        setSending(false);
+      }
     }
   }
 
-  async function finishRecording(audioBlob, mimeType) {
+  async function finishRecording(audioBlob, mimeType, requestVersion) {
+    if (requestVersion !== voiceRequestVersion.current) return;
     setRecording(false);
     setRecordingSeconds(0);
     clearInterval(timer.current);
@@ -217,15 +250,16 @@ export default function Home() {
     form.set("audio", audioBlob, `voice-question.${extension}`);
     try {
       const result = await api("/transcribe", { method: "POST", body: form });
-      setQuestion(result.transcript);
+      if (requestVersion === voiceRequestVersion.current) setQuestion(result.transcript);
     } catch (transcribeError) {
-      setError(transcribeError.message);
+      if (requestVersion === voiceRequestVersion.current) setError(transcribeError.message);
     } finally {
-      setTranscribing(false);
+      if (requestVersion === voiceRequestVersion.current) setTranscribing(false);
     }
   }
 
   async function startRecording() {
+    const requestVersion = voiceRequestVersion.current;
     setError("");
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       setError("Voice recording isn't supported by this browser.");
@@ -233,6 +267,10 @@ export default function Home() {
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (requestVersion !== voiceRequestVersion.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       recordingStream.current = stream;
       const type = ["audio/webm", "audio/mp4", "audio/ogg"].find((item) => MediaRecorder.isTypeSupported(item));
       const activeRecorder = type ? new MediaRecorder(stream, { mimeType: type }) : new MediaRecorder(stream);
@@ -242,9 +280,10 @@ export default function Home() {
         if (event.data.size) chunks.current.push(event.data);
       };
       activeRecorder.onstop = () => {
+        if (requestVersion !== voiceRequestVersion.current) return;
         const mimeType = (activeRecorder.mimeType || "audio/webm").split(";")[0];
         const blob = new Blob(chunks.current, { type: mimeType });
-        finishRecording(blob, mimeType);
+        finishRecording(blob, mimeType, requestVersion);
       };
       activeRecorder.start();
       setRecording(true);
@@ -259,7 +298,9 @@ export default function Home() {
         });
       }, 1000);
     } catch {
-      setError("Microphone access was blocked. Allow microphone access and try again.");
+      if (requestVersion === voiceRequestVersion.current) {
+        setError("Microphone access was blocked. Allow microphone access and try again.");
+      }
     }
   }
 
@@ -311,7 +352,17 @@ export default function Home() {
       <section className="main-panel">
         <header className="topbar">
           <div><div className="top-title">Document assistant</div><div className="top-subtitle">Answers grounded in your own files</div></div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div className="topbar-actions">
+            <button
+              className="secondary-button new-chat-button"
+              type="button"
+              aria-label="Clear chat"
+              title="Clear chat"
+              disabled={!messages.length && !sending && !question && !error && !recording && !transcribing}
+              onClick={clearChat}
+            >
+              <Plus size={14} /><span className="new-chat-label">New chat</span>
+            </button>
             <label className="upload-button mobile-upload" htmlFor="file-upload"><Plus size={14} /> Upload</label>
             <div className="status-pill"><span className="status-dot" />Private workspace</div>
             <button className="icon-button mobile-account" aria-label="Sign out" onClick={signOut}><LogOut size={17} /></button>

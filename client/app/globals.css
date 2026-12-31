@@ -44,6 +44,9 @@ button { cursor: pointer; }
 .user-email { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
 .main-panel { height: 100%; min-height: 0; flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 22px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden; }
 .topbar { height: 72px; flex: 0 0 72px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; padding: 0 30px; }
+.topbar-actions { display: flex; gap: 8px; align-items: center; }
+.new-chat-button { white-space: nowrap; }
+.new-chat-button:disabled { opacity: .5; cursor: not-allowed; }
 .top-title { font-weight: 700; letter-spacing: -.2px; }
 .top-subtitle { color: var(--muted); font-size: 12px; margin-top: 3px; }
 .status-pill { display: flex; align-items: center; gap: 7px; border: 1px solid var(--line); color: var(--muted); border-radius: 99px; padding: 7px 11px; font-size: 11px; }
@@ -104,6 +107,9 @@ button { cursor: pointer; }
   .sidebar { display: none; }
   .main-panel { border: 0; border-radius: 0; box-shadow: none; }
   .topbar { padding: 0 16px; height: 63px; flex-basis: 63px; }
+  .status-pill { display: none; }
+  .new-chat-button { padding: 8px; }
+  .new-chat-label { display: none; }
   .mobile-account { display: inline-flex !important; }
   .status-pill { padding: 6px 8px; }
   .messages { padding: 20px 16px; }

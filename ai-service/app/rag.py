@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import time
 import traceback
@@ -51,15 +52,32 @@ def delete_document(user_id: str, document_id: str):
 
 
 def is_summary_query(question: str) -> bool:
-    normalized = " ".join(question.casefold().split())
-    broad_phrases = (
-        "what is this",
-        "what the text file is about",
-        "summarize",
+    normalized = question.casefold()
+    words = set(re.findall(r"[a-z]+", normalized))
+    summary_terms = {
+        "about",
         "summary",
+        "summaries",
+        "summarize",
+        "summarise",
         "overview",
+        "explain",
+        "explanation",
+        "description",
+        "descriptions",
+        "describe",
+        "gist",
+    }
+    main_points = {"main", "points"} <= words or {"main", "point"} <= words
+    key_points = {"key", "points"} <= words or {"key", "point"} <= words
+    whats_in = re.search(r"\bwhat(?:'s| is)\s+in\b", normalized)
+    return (
+        bool(words & summary_terms)
+        or {"what", "this"} <= words
+        or main_points
+        or key_points
+        or whats_in is not None
     )
-    return any(phrase in normalized for phrase in broad_phrases)
 
 
 def find_passages(user_id: str, question: str, include_below_threshold: bool = False):
@@ -73,11 +91,22 @@ def find_passages(user_id: str, question: str, include_below_threshold: bool = F
 
 def answer_stream(user_id: str, question: str) -> Iterator[str]:
     try:
+        summary_query = is_summary_query(question)
+        debug_summary_query = question.strip().casefold().rstrip("?.!") == (
+            "what the text file is about"
+        )
         matches = find_passages(
             user_id,
             question,
-            include_below_threshold=is_summary_query(question),
+            include_below_threshold=summary_query,
         )
+        if debug_summary_query:
+            print(
+                f"RAG debug: is_summary_query={summary_query}, "
+                f"retrieved_passages={len(matches)}",
+                file=sys.stdout,
+                flush=True,
+            )
         if not matches:
             yield "data: " + json.dumps(NO_ANSWER) + "\n\n"
             yield "event: done\ndata: {}\n\n"
@@ -98,9 +127,17 @@ def answer_stream(user_id: str, question: str) -> Iterator[str]:
             f"[Source {index + 1}: {item['documentName']}]\n{item['passage']}"
             for index, item in enumerate(sources)
         )
+        instruction = (
+            "Summarize what the provided passages are about using only the text given. "
+            "Do not return the no-answer message unless there are no passages."
+            if summary_query
+            else (
+                "Answer ONLY using the provided passages. If the passages don't contain "
+                f"the answer, respond exactly with: {NO_ANSWER}"
+            )
+        )
         prompt = (
-            "Answer using only the provided document passages. Do not use outside knowledge. "
-            f"If the passages do not contain the answer, respond exactly: {NO_ANSWER}\n\n"
+            f"{instruction}\n\n"
             f"Passages:\n{context}\n\nQuestion: {question}"
         )
 
@@ -117,10 +154,7 @@ def answer_stream(user_id: str, question: str) -> Iterator[str]:
                         model=model,
                         contents=prompt,
                         config=types.GenerateContentConfig(
-                            system_instruction=(
-                                "You are DocChat, a document-grounded assistant. Be precise, cite no "
-                                "unsupported facts, and follow the no-answer instruction exactly."
-                            ),
+                            system_instruction=instruction,
                             temperature=0.1,
                         ),
                     )
@@ -142,7 +176,14 @@ def answer_stream(user_id: str, question: str) -> Iterator[str]:
             if model_succeeded:
                 break
 
-        if not model_succeeded or not "".join(answer_parts).strip():
+        answer_text = "".join(answer_parts).strip()
+        if debug_summary_query:
+            print(
+                f"RAG debug: Gemini returned NO_ANSWER={answer_text == NO_ANSWER}",
+                file=sys.stdout,
+                flush=True,
+            )
+        if not model_succeeded or not answer_text:
             yield "event: error\ndata: " + json.dumps(STREAM_ERROR) + "\n\n"
     except Exception as error:
         print(f"Document answer stream failed: {error}", file=sys.stdout, flush=True)
